@@ -1,0 +1,146 @@
+Coffre-fort documentaire sécurisé — UIASS / Fondation Cheikh Zaïd
+Recette locale du 17 décembre 2026, Windows, données fictives
+Commande exécutée depuis Stage : python scripts/demo_locale.py --tests
+PHP 8.3.36 · PostgreSQL 17.11 · Python 3.12.10 · cryptography 50.0.2 · OpenSSL 3.5.9 (essai séparé)
+Sortie des trois suites, après initialisation de la base temporaire coffre_jury.
+
+test_cli_integrity_exit_code (__main__.CryptoCliTests.test_cli_integrity_exit_code) ... ok
+test_cli_missing_key_exit_code (__main__.CryptoCliTests.test_cli_missing_key_exit_code) ... ok
+test_cli_success_json (__main__.CryptoCliTests.test_cli_success_json) ... ok
+test_generate_key_refuses_overwrite (__main__.CryptoCliTests.test_generate_key_refuses_overwrite) ... ok
+test_openssl_keystore (__main__.CryptoCliTests.test_openssl_keystore) ... ok
+test_binary_format (__main__.CryptoVaultTests.test_binary_format) ... ok
+test_empty_file_roundtrip (__main__.CryptoVaultTests.test_empty_file_roundtrip) ... ok
+test_expected_sha256_mismatch (__main__.CryptoVaultTests.test_expected_sha256_mismatch) ... ok
+test_missing_master_key (__main__.CryptoVaultTests.test_missing_master_key) ... ok
+test_nonce_uniqueness (__main__.CryptoVaultTests.test_nonce_uniqueness) ... ok
+test_roundtrip (__main__.CryptoVaultTests.test_roundtrip) ... ok
+test_tamper_ciphertext (__main__.CryptoVaultTests.test_tamper_ciphertext) ... ok
+test_tamper_magic (__main__.CryptoVaultTests.test_tamper_magic) ... ok
+test_tamper_nonce (__main__.CryptoVaultTests.test_tamper_nonce) ... ok
+test_tamper_tag (__main__.CryptoVaultTests.test_tamper_tag) ... ok
+test_truncated_file (__main__.CryptoVaultTests.test_truncated_file) ... ok
+test_v2_format_and_roundtrip (__main__.CryptoVaultTests.test_v2_format_and_roundtrip) ... ok
+test_v2_integrity_even_with_matching_digest (__main__.CryptoVaultTests.test_v2_integrity_even_with_matching_digest) ... ok
+test_wrong_key (__main__.CryptoVaultTests.test_wrong_key) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 13.225s
+
+OK
+
+=== Tests HTTP sur http://127.0.0.1:8017 ===
+
+[PASS] T01 — Accès direct au tableau de bord sans session
+        attendu : 302 vers /login.php
+        obtenu  : HTTP 302, Location=/login.php
+[PASS] T02 — Connexion POST sans jeton CSRF
+        attendu : 403 avec message CSRF
+        obtenu  : HTTP 403, message=True
+[PASS] T03 — Connexion avec mauvais mot de passe
+        attendu : refus + message générique
+        obtenu  : login=False, message=True
+[PASS] T04 — Connexion des quatre comptes de démonstration
+        attendu : 4 sessions ouvertes
+        obtenu  : admin=True, medecin=True, agent=True, auditeur=True
+[PASS] T05 — Attributs du cookie de session
+        attendu : HttpOnly + SameSite
+        obtenu  : Attributs :  path=/; HttpOnly; SameSite=Lax
+[PASS] T06 — En-têtes de sécurité HTTP
+        attendu : CSP + X-Frame-Options + nosniff
+        obtenu  : CSP=True, XFO=DENY, nosniff=nosniff
+[PASS] T07 — Métadonnées complètes du document de démonstration
+        attendu : fichier .enc présent + nonce 24 hex + tag 32 hex + sha256 64 hex
+        obtenu  : id=3, fichier=True, nonce=24 car., tag=32 car.
+[PASS] T08 — Rôle agent : consultation directe d'un document
+        attendu : 403 Accès refusé
+        obtenu  : HTTP 403, message=True
+[PASS] T08b — Journalisation du refus RBAC de l'agent
+        attendu : ACCESS_DENIED avec agent@test.com + motif RBAC
+        obtenu  : HTTP 200, motif « agent@test.com » trouvé
+[PASS] T09 — Rôle auditeur : audit.read oui, document.view/upload non
+        attendu : audit=200, view=403, upload=403
+        obtenu  : audit=200, view=403, upload=403
+[PASS] T10 — Rôle médecin : consultation d'un PDF déchiffré
+        attendu : 200 application/pdf + contenu %PDF
+        obtenu  : HTTP 200, Content-Type=application/pdf, PDF=True
+[PASS] T10b — Journalisation de VIEW
+        attendu : événement VIEW pour le médecin
+        obtenu  : HTTP 200, motif « medecin@test.com » trouvé
+[PASS] T11 — Rôle médecin : téléchargement en pièce jointe
+        attendu : 200 + Content-Disposition attachment
+        obtenu  : HTTP 200, disposition=attachment; filename="Ordonnance m__dicale - Dr Martin.pdf";
+[PASS] T11b — Journalisation de DOWNLOAD
+        attendu : événement DOWNLOAD pour le médecin
+        obtenu  : HTTP 200, motif « medecin@test.com » trouvé
+[PASS] T12 — Altération d'un octet du fichier .enc
+        attendu : 409 Intégrité compromise, aucun clair
+        obtenu  : HTTP 409, message=True
+[PASS] T12b — Journalisation de l'échec d'intégrité
+        attendu : ACCESS_DENIED motif INTEGRITY_CHECK_FAILED
+        obtenu  : HTTP 200, motif « INTEGRITY_CHECK_FAILED » trouvé
+[PASS] T12c — Retour à la normale après restauration du .enc
+        attendu : 200 + PDF
+        obtenu  : HTTP 200, PDF=True
+[PASS] T13 — Traçabilité des échecs de connexion
+        attendu : LOGIN_FAILED avec l'adresse tentée
+        obtenu  : HTTP 200, motif « admin@test.com » trouvé
+[PASS] T14 — Journalisation des accès sans session et des CSRF invalides
+        attendu : NO_SESSION et CSRF_TOKEN_INVALID présents
+        obtenu  : NO_SESSION=True, CSRF=True
+[PASS] T15 — Dépôt d'un PDF par le rôle médecin
+        attendu : 302 vers /dashboard.php
+        obtenu  : HTTP 302, Location=/dashboard.php
+[PASS] T15b — Le document déposé apparaît dans le tableau de bord
+        attendu : nom présent + identifiant
+        obtenu  : document_id=4
+[PASS] T15c — Consultation du document fraîchement chiffré
+        attendu : 200 + PDF
+        obtenu  : HTTP 200, PDF=True
+[PASS] T15d — Journalisation de l'UPLOAD
+        attendu : UPLOAD avec le nom du fichier
+        obtenu  : HTTP 200, motif « test_securite_1797537879.pdf » trouvé
+[PASS] T15e — Retrait du document par l'admin
+        attendu : 302 vers /dashboard.php
+        obtenu  : HTTP 302, Location=/dashboard.php
+[PASS] T15f — Document retiré inaccessible en consultation
+        attendu : 410 Gone
+        obtenu  : HTTP 410
+[PASS] T15g — Journalisation du DELETE
+        attendu : DELETE pour l'admin
+        obtenu  : HTTP 200, motif « admin@test.com » trouvé
+[PASS] T16 — Immutabilité de audit_log (UPDATE/DELETE/TRUNCATE)
+        attendu : toutes les mutations rejetées
+        obtenu  : {"triggers": ["trg_audit_log_no_mutation", "trg_audit_log_no_truncate"], "update_bloque": true, "delete_bloque": true, "truncate_bloque": true, "lignes_audit": 20}
+
+========================================================================
+Résumé : 27 réussis, 0 échoués, 27 scénarios.
+========================================================================
+test_01_parcours_jury (__main__.Recette.test_01_parcours_jury) ... ok
+test_02_matrice (__main__.Recette.test_02_matrice) ... ok
+test_03_csrf (__main__.Recette.test_03_csrf) ... ok
+test_04_session (__main__.Recette.test_04_session) ... ok
+test_05_validation (__main__.Recette.test_05_validation) ... ok
+test_06_echecs_depot (__main__.Recette.test_06_echecs_depot) ... ok
+test_07_tag_sur_copie (__main__.Recette.test_07_tag_sur_copie) ... ok
+test_08_filtres (__main__.Recette.test_08_filtres) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 42.695s
+
+OK
+
+Jury #5 : 992 -> 1029 octets, SHA-256 202672c612b1b54c22c23f99657c422e8728539ae8c4a80350f35126dd8b810e
+Audit : UPLOAD > ACCESS_DENIED > VIEW > DOWNLOAD > DELETE
+
+agent (dépôt, vue, téléchargement, retrait, audit, création) (302, 403, 403, 403, 403, 403)
+
+medecin (dépôt, vue, téléchargement, retrait, audit, création) (302, 200, 200, 403, 403, 403)
+
+auditeur (dépôt, vue, téléchargement, retrait, audit, création) (403, 403, 403, 403, 200, 403)
+
+admin (dépôt, vue, téléchargement, retrait, audit, création) (302, 200, 200, 302, 200, 302)
+
+Copie #13 : 409/409, aucun PDF, source #12 identique.
+waiting for server to shut down..... done
+server stopped

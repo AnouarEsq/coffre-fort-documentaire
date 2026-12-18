@@ -19,7 +19,7 @@ prototype.
 
 Aucune primitive cryptographique n'est implémentée à la main : le chiffrement
 utilise l'API `cryptography.hazmat.primitives.ciphers.aead.AESGCM`, et la
-protection du keystore utilise OpenSSL.
+protection facultative du keystore utilise OpenSSL. La démo utilise une clé brute temporaire.
 
 **Ce qui n'est pas fait :** pas de crypto maison, pas de ECB, pas de nonce
 constant, pas de clé dans le code source, pas de mot de passe stocké en clair.
@@ -28,36 +28,38 @@ constant, pas de clé dans le code source, pas de mot de passe stocké en clair.
 
 ## 2. Format d'un fichier `.enc`
 
+Pour un contenu de N octets, les deux formats utilisent la même signature
+ASCII. La version est l’octet suivant, à l’offset 4. Les offsets commencent à zéro.
+
 ```text
- offset 0        4   5        17                          fin
-   │            │   │         │                            │
-   ▼            ▼   ▼         ▼                            ▼
- +--------+-------+----------+----------------------------+
- | "CFV1" | 0x01  | nonce    | ciphertext + tag GCM (16)  |
- | 4 o    | 1 o   | 12 o     | n + 16 octets              |
- +--------+-------+----------+----------------------------+
+v1   CFV1 | 01 | nonce 12             | chiffré N | tag 16
+v2   CFV1 | 02 | key_id 4 | nonce 12  | chiffré N | tag 16
 ```
 
-- **Magic `CFV1`** : signature du format, permet de rejeter immédiatement un
-  fichier étranger.
-- **Version `0x01`** : permet une évolution future du format (nouvelle clé,
-  en-tête enrichi, etc.).
-- **Nonce 12 octets** : généré par `secrets.token_bytes(12)` pour **chaque**
-  opération de chiffrement. Il est stocké en clair dans le fichier et en base
-  (`documents.nonce`, `BYTEA`).
-- **Ciphertext + tag** : `AESGCM.encrypt(nonce, plaintext, AAD)` retourne la
-  concaténation `ciphertext || tag`. Les 16 derniers octets sont le tag GCM ;
-  ils sont aussi stockés séparément en base (`documents.tag_auth`).
-- **AAD** : `coffre-fort-documentaire|document|v1`, fixe. Les données
-  authentifiées ne sont pas chiffrées mais toute modification invalide le tag.
-
-Taille d'un fichier : `17 + taille_claire + 16` octets.
+- `scripts/seed_demo.php` et la CLI sans `--key-id` produisent du v1.
+  Le nonce commence à 5 et le chiffré à 17. Taille totale N + 33.
+- `public/upload.php` produit du v2. L’identifiant positif sur quatre octets
+  en ordre grand-boutiste commence à 5, le nonce à 9 et le chiffré à 21.
+  Taille totale N + 37. Pour l’attestation de 992 octets, le résultat en fait 1 029.
+- `crypto/crypto.py` appelle `AESGCM.encrypt` avec un nonce aléatoire et
+  l’AAD fixe `coffre-fort-documentaire|document|v1`. La bibliothèque ajoute le tag
+  aux 16 derniers octets. `decrypt_file` relit le nonce et le tag sur disque.
+- L’empreinte SHA-256 porte sur **tous** les octets du `.enc`, tag inclus.
+  Elle est retournée en JSON par le chiffrement et stockée dans `documents.sha256`.
+  Elle n’occupe aucun octet dans le fichier. Le champ `sha256` du JSON de
+  **déchiffrement** désigne le clair, `sha256_chiffre` désigne le fichier chiffré.
+- Le tableau du rapport de novembre, p. 6, inversait le tag et le contenu et
+  ajoutait l’empreinte. Le dossier de conception, p. 18, décrivait correctement
+  le v1. Aucun changement du format ni réécriture des anciens fichiers.
 
 ### Métadonnées en base
 
 | Colonne | Contenu |
 |---|---|
 | `documents.chemin_chiffre` | `encrypted/<32 hex>.enc` (nom aléatoire, jamais le nom d'origine) |
+| `documents.key_id` | NULL en v1, référence logique à `key_versions.key_id` en v2 |
+| `key_versions.wrapped_key` | DEK chiffrée (32 octets) suivie du tag de son enveloppe (16 octets) |
+| `key_versions.nonce_wrap` | nonce distinct de 12 octets, encodé en 24 caractères hexadécimaux |
 | `documents.taille` | taille du fichier **en clair** d'origine |
 | `documents.sha256` | SHA-256 du fichier `.enc` complet (hex 64) |
 | `documents.nonce` | nonce 12 octets (`BYTEA`) |
@@ -93,6 +95,7 @@ python crypto/generate_key.py
 
 # Mode 2 : keystore chiffré par OpenSSL (recommandé si disponible)
 $env:COFFRE_KEY_PASSPHRASE = "phrase-de-passe-de-12-caracteres-minimum"
+$env:COFFRE_MASTER_KEY_FILE = "$PWD\crypto\keystore\master.key.enc"
 python crypto/generate_key.py --openssl
 ```
 
@@ -129,21 +132,20 @@ ni dans les logs.
 - être envoyée au navigateur ;
 - être stockée dans PostgreSQL.
 
-### Rotation de clé (procédure cible)
+### Clés par document et rotation
 
-Le format actuel ne contient pas d'identifiant de clé (`key_id`). La rotation se
-fait donc hors ligne :
+En v1, la clé maître chiffre directement le document. En v2, `encrypt_file`
+génère une clé aléatoire de 32 octets par document (DEK). `wrap_dek` la chiffre
+avec la clé maître (KEK), AES-256-GCM, un nonce indépendant et l’AAD
+`coffre-fort-documentaire|dek|v1`. La base enregistre cette enveloppe,
+les métadonnées et UPLOAD dans la même transaction. Seule une enveloppe
+au statut `active` est utilisée. `unwrap_dek` contrôle son propre tag.
 
-1. sauvegarde de la base et des `.enc` ;
-2. génération d'une nouvelle clé (`generate_key.py --key-file master.new.key`) ;
-3. pour chaque document : `dechiffrer.py` avec l'ancienne clé →
-   `chiffrer.py` avec la nouvelle → mise à jour de `nonce`, `tag_auth`, `sha256` ;
-4. vérification d'un échantillon (déchiffrement + SHA-256) ;
-5. bascule de l'application sur la nouvelle clé et redémarrage ;
-6. conservation hors ligne de l'ancienne clé jusqu'à la fin de la rétention.
-
-Évolution recommandée : en-tête `magic | version | key_id | nonce`, avec un
-annuaire de clés et une période de recouvrement.
+La rotation n’est pas implémentée. Une future rotation de la clé maître
+devrait traiter les fichiers v1 et réenvelopper les DEK v2. La sauvegarde
+doit associer base et stockage avec une copie protégée de la clé à part.
+Les ACL NTFS doivent être contrôlées sous Windows, où `chmod` ne reproduit
+pas les permissions POSIX.
 
 ---
 
@@ -162,12 +164,12 @@ sequenceDiagram
     P->>P: session + permission document.upload
     P->>P: extension + MIME finfo + taille <= 10 Mo
     P->>F: déplacement vers storage/uploads/<aléatoire>.upl
-    P->>X: proc_open(chiffrer.py, [entrée, sortie])
-    X->>X: nonce = 12 octets aléatoires
-    X->>X: AES-256-GCM(nonce, clair, AAD)
+    P->>X: proc_open(chiffrer.py, [entrée, sortie, --key-id, id])
+    X->>X: DEK aléatoire et nonce de 12 octets
+    X->>X: AES-256-GCM avec la DEK puis wrap_dek
     X->>F: écriture atomique <32 hex>.enc (0600)
-    X-->>P: JSON {nonce, tag, sha256, chemin}
-    P->>D: BEGIN ; INSERT documents ; INSERT audit_log(UPLOAD) ; COMMIT
+    X-->>P: JSON {nonce, tag, sha256, chemin, wrapped_key, nonce_wrap}
+    P->>D: Transaction key_versions + documents + audit_log(UPLOAD)
     P->>F: suppression immédiate du .upl en clair (finally)
     P-->>N: 302 /dashboard.php
 ```
@@ -192,10 +194,11 @@ sequenceDiagram
         P->>D: INSERT audit_log(ACCESS_DENIED, INTEGRITY_CHECK_FAILED)
         P-->>N: 409 Intégrité compromise
     else SHA-256 valide
-        P->>X: dechiffrer.py --expected-sha256
+        P->>D: En v2, chercher l’enveloppe active
+        P->>X: dechiffrer.py avec empreinte, identifiant et enveloppe si v2
         X->>X: vérification tag GCM
         alt tag invalide
-            P->>D: INSERT audit_log(ACCESS_DENIED, tag_gcm)
+            P->>D: INSERT audit_log(ACCESS_DENIED, controle_python)
             P-->>N: 409 Intégrité compromise
         else tag valide
             X->>F: fichier temporaire 0600
@@ -216,13 +219,14 @@ Deux barrières indépendantes sont appliquées :
    déchiffrement. Il détecte une corruption accidentelle, une troncature ou le
    remplacement du fichier par un autre `.enc` valide produit avec la même clé.
 2. **Tag GCM**, vérifié par la librairie `cryptography` pendant le déchiffrement. Il
-   authentifie le ciphertext, le nonce et l'AAD avec la clé. Toute modification
-   d'un octet (ciphertext, tag, nonce, en-tête) provoque
-   `INTEGRITY_CHECK_FAILED` et **aucun fichier clair n'est écrit**.
+   authentifie le contenu chiffré avec le nonce, la clé et l’AAD. L’en-tête
+   complet ne fait pas partie de l’AAD. Le serveur transmet aussi l’identifiant
+   attendu à Python pour rejeter un désaccord avec la base avant toute écriture.
 
-Le SHA-256 seul ne suffit pas (il n'est pas secret et ne prouve pas l'origine) ;
-le tag GCM seul ne permet pas de détecter un remplacement par un autre document
-chiffré avec la même clé. Les deux ensemble couvrent ces cas.
+Une empreinte publique peut être recalculée. Une copie au tag falsifié reste
+refusée même avec une empreinte recalculée. Une substitution coordonnée de
+l’ensemble des métadonnées, de l’enveloppe et du fichier sort de ce modèle.
+Le tag ne lie pas le contenu à l’identifiant métier du document.
 
 ---
 
@@ -269,7 +273,7 @@ clé avant cette limite.
   privilèges recommandée).
 - Perte de la clé maître : les documents deviennent **définitivement**
   illisibles. Une sauvegarde chiffrée hors ligne est indispensable.
-- Pas de MFA, pas de politique de complexité/réutilisation, pas de verrouillage
+- Pas de MFA, pas de contrôle de réutilisation, pas de verrouillage
   de compte : à ajouter en production.
 - Le nom original et les métadonnées restent en clair en base (choix assumé du
   sujet : contenu chiffré, métadonnées en base).

@@ -1,4 +1,7 @@
-# Rapport de tests de sécurité
+# Rapport de tests de sécurité — archive de novembre 2026
+
+> La campagne du 17 décembre figure dans le [relevé de recette](recette-2026-12-17.txt).
+> Pour la rejouer, utiliser `python scripts/demo_locale.py --tests`.
 
 **Projet :** coffre-fort documentaire sécurisé (prototype de stage en cybersécurité)
 **Date d'exécution :** 15/11/2026
@@ -85,7 +88,7 @@ Résultat : `Ran 16 tests in 8.618s — OK`
 |---|---|---|---|---|
 | C01 | `test_roundtrip` | clair identique après déchiffrement, SHA-256 cohérent | identique, `sha256_chiffre` = SHA-256 du `.enc` | ✅ |
 | C02 | `test_empty_file_roundtrip` | fichier vide accepté et restitué vide | conforme | ✅ |
-| C03 | `test_binary_format` | `CFV1` + version `0x01` + nonce 12 o + tag 16 o + SHA-256 64 hex ; clair absent du `.enc` | structure exacte, aucune fuite du clair | ✅ |
+| C03 | `test_binary_format` | `CFV1` + version `0x01` + nonce 12 o + chiffré + tag 16 o, SHA-256 externe 64 hex ; clair absent du `.enc` | structure exacte, aucune fuite du clair | ✅ |
 | C04 | `test_nonce_uniqueness` | 1 000 nonces distincts sur 1 000 chiffrements | 1 000 / 1 000 | ✅ |
 | C05 | `test_tamper_ciphertext` | `INTEGRITY_CHECK_FAILED`, aucun fichier produit | exception typée, aucun clair | ✅ |
 | C06 | `test_tamper_tag` | refus | refus | ✅ |
@@ -259,9 +262,8 @@ Procédure de capture (démonstration) :
 2. ouvrir chaque écran, redimensionner la fenêtre à 1440 px de large et
    **attendre ~1,5 s** que l'animation d'entrée soit terminée avant de capturer ;
 3. capturer la fenêtre complète (Win + Maj + S) et enregistrer au nom indiqué ;
-4. pour `05`, altérer un octet du `.enc` dans `storage/encrypted/`, recharger la
-   consultation, capturer la page 409, puis restaurer le fichier depuis une
-   sauvegarde ;
+4. pour `05`, utiliser exclusivement la recette isolée sur une copie du fichier fictif.
+   Le test T12 contrôle le refus 409 sans toucher au stockage habituel.
 5. pour `07`, cliquer sur le bouton de thème en haut à droite, capturer, puis
    revenir au thème sombre.
 
