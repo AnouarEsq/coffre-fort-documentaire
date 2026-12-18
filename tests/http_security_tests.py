@@ -8,7 +8,7 @@ Prérequis :
   - PHP disponible pour les scripts de diagnostic.
 
 Exemple :
-  python tests/http_security_tests.py --base-url http://127.0.0.1:8000 --php php
+  python scripts/demo_locale.py --tests
 
 Le script crée un document de test (PDF), le consulte, puis le retire via
 l'interface admin. Le retrait est logique : une ligne de test reste en base et
@@ -144,8 +144,12 @@ def audit_check(client: Client, action: str, needle: str, document_id: int | Non
     if document_id is not None:
         query["document_id"] = str(document_id)
     status, _, body = client.get("/audit.php?" + urllib.parse.urlencode(query))
-    text = body.decode("utf-8", "replace")
-    return (status == 200 and needle in text), f"HTTP {status}, motif « {needle} » {'trouvé' if needle in text else 'ABSENT'}"
+    # Les listes de filtres affichent tous les utilisateurs et documents,
+    # même quand la recherche ne retourne aucun événement.
+    rows = re.findall(r"<tr>.*?</tr>", body.decode("utf-8", "replace"), re.S)
+    found = any(needle in row and f">{action}<" in row
+                and (document_id is None or f">#{document_id}<" in row) for row in rows)
+    return (status == 200 and found), f"HTTP {status}, motif « {needle} » {'trouvé' if found else 'ABSENT'}"
 
 
 def php_json(php_bin: str, script: str, *args: str) -> dict:
@@ -255,15 +259,12 @@ def main() -> int:
     # ------------------------------------------------------------------
     probe = Client(base)
     probe.get("/login.php")
-    cookie_header = ""
-    for cookie in probe.jar:
-        cookie_header += f"{cookie.name};"
     set_cookie = probe.last_headers.get("Set-Cookie", "")
     record(
         "T05",
         "Attributs du cookie de session",
         "HttpOnly + SameSite",
-        f"Set-Cookie: {set_cookie[:160]}",
+        "Attributs : " + set_cookie.partition(";")[2],
         "httponly" in set_cookie.lower() and "samesite" in set_cookie.lower(),
     )
 
@@ -372,12 +373,15 @@ def main() -> int:
     # T12 — altération d'un octet du .enc -> refus + audit
     # ------------------------------------------------------------------
     encrypted_path = Path(info["chemin_absolu"] or "")
-    if not encrypted_path.is_file():
+    if os.getenv("COFFRE_RECETTE") != base or not ROOT.name.startswith("coffre-jury-"):
+        print("[SKIP] T12, T12b, T12c réservés à python scripts/demo_locale.py --tests")
+    elif not encrypted_path.is_file() or encrypted_path.parent != ROOT / "storage/encrypted":
         record("T12", "Altération du fichier chiffré", "fichier .enc disponible", "fichier absent", False)
     else:
-        original = encrypted_path.read_bytes()
+        original = encrypted_path.with_suffix(".original")
+        encrypted_path.rename(original)
         try:
-            tampered = bytearray(original)
+            tampered = bytearray(original.read_bytes())
             tampered[-20] ^= 0x01  # dans le ciphertext, avant le tag
             encrypted_path.write_bytes(bytes(tampered))
             status, _, body = medecin.get(f"/download.php?id={document_id}")
@@ -387,7 +391,8 @@ def main() -> int:
                 "Altération d'un octet du fichier .enc",
                 "409 Intégrité compromise, aucun clair",
                 f"HTTP {status}, message={'Intégrité compromise' in text}",
-                status == 409 and "Intégrité compromise" in text,
+                status == 409 and "Intégrité compromise" in text and b"%PDF" not in body
+                and not any((ROOT / "storage/tmp").iterdir()),
             )
             found, detail = audit_check(
                 admin, "ACCESS_DENIED", "INTEGRITY_CHECK_FAILED", document_id
@@ -400,7 +405,7 @@ def main() -> int:
                 found,
             )
         finally:
-            encrypted_path.write_bytes(original)
+            original.replace(encrypted_path)
 
         status, _, body = medecin.get(f"/view.php?id={document_id}")
         record(

@@ -25,7 +25,7 @@ def build_pdf(title: str, header_lines: list[str], body_lines: list[str]) -> byt
         "BT\n"
         "/F1 17 Tf\n60 790 Td\n"
         f"({_escape_pdf_text(title)}) Tj\n"
-        "/F1 10 Tf\n0 -26 Td\n"
+        "/F1 10 Tf\n0 -26 Td\n14 TL\n"
     )
     for line in header_lines:
         content += f"({_escape_pdf_text(line)}) Tj\nT*\n"

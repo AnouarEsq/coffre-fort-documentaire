@@ -19,6 +19,7 @@ Scénarios couverts :
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -94,6 +95,39 @@ class CryptoVaultTests(unittest.TestCase):
         inspected = inspect_file(self.enc)
         self.assertEqual(inspected["nonce"], meta["nonce"])
         self.assertEqual(inspected["tag"], meta["tag"])
+
+    def test_v2_format_and_roundtrip(self) -> None:
+        meta = encrypt_file(self.plain, self.enc, key=self.key, key_id=42)
+        blob = self.enc.read_bytes()
+        self.assertEqual(blob[:9], b"CFV1\x02" + (42).to_bytes(4, "big"))
+        self.assertEqual(blob[9:21].hex(), meta["nonce"])
+        self.assertEqual(blob[-16:].hex(), meta["tag"])
+        self.assertEqual(len(blob), self.plain.stat().st_size + 37)
+        self.assertEqual(hashlib.sha256(blob).hexdigest(), meta["sha256"])
+        self.assertEqual(inspect_file(self.enc)["key_id"], 42)
+        out = self.tmp / "out"
+        decrypt_file(self.enc, out, key=self.key, expected_key_id=42,
+                     wrapped_key=meta["wrapped_key"], nonce_wrap=meta["nonce_wrap"])
+        self.assertEqual(out.read_bytes(), self.plain.read_bytes())
+
+    def test_v2_integrity_even_with_matching_digest(self) -> None:
+        meta = encrypt_file(self.plain, self.enc, key=self.key, key_id=42)
+        for field in ("key_id", "tag", "envelope"):
+            with self.subTest(field=field):
+                blob = bytearray(self.enc.read_bytes())
+                wrapped = bytearray.fromhex(meta["wrapped_key"])
+                if field == "envelope":
+                    wrapped[-1] ^= 1
+                else:
+                    blob[8 if field == "key_id" else -1] ^= 1
+                copy = self.tmp / "copie.enc"
+                copy.write_bytes(blob)
+                out = self.tmp / "out"
+                with self.assertRaises(IntegrityError):
+                    decrypt_file(copy, out, key=self.key, expected_key_id=42,
+                                 expected_sha256=hashlib.sha256(blob).hexdigest(),
+                                 wrapped_key=wrapped.hex(), nonce_wrap=meta["nonce_wrap"])
+                self.assertFalse(out.exists())
 
     # -- 3. Nonce unique -----------------------------------------------------
     def test_nonce_uniqueness(self) -> None:
@@ -235,6 +269,23 @@ class CryptoCliTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(out.read_bytes(), self.plain.read_bytes())
         self.assertTrue(out.is_file())
+
+    def test_openssl_keystore(self) -> None:
+        openssl = os.getenv("COFFRE_OPENSSL_BIN") or shutil.which("openssl")
+        git_ssl = Path(os.getenv("ProgramFiles", "C:/Program Files")) / "Git/usr/bin/openssl.exe"
+        if not openssl and not git_ssl.is_file():
+            self.skipTest("OpenSSL absent")
+        self.env.update(COFFRE_OPENSSL_BIN=str(openssl or git_ssl),
+                        COFFRE_MASTER_KEY_FILE=str(self.tmp / "test.key.enc"),
+                        COFFRE_KEY_PASSPHRASE=os.urandom(24).hex())
+        generated = self.run_cli("generate_key.py", "--openssl")
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        self.assertEqual(json.loads(generated.stdout)["protection"], "openssl-aes-256-cbc-pbkdf2")
+        self.assertEqual(self.run_cli("chiffrer.py", str(self.plain), str(self.enc)).returncode, 0)
+        out = self.tmp / "out"
+        self.assertEqual(self.run_cli("dechiffrer.py", str(self.enc), str(out)).returncode, 0)
+        self.assertEqual(out.read_bytes(), self.plain.read_bytes())
+        self.assertFalse(list(self.tmp.glob("*.raw-*")))
 
     def test_cli_integrity_exit_code(self) -> None:
         self.assertEqual(
