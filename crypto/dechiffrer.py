@@ -41,6 +41,17 @@ def main() -> int:
         default=None,
         help="Empreinte SHA-256 attendue du fichier chiffré (optionnelle)",
     )
+    parser.add_argument(
+        "--wrapped-key",
+        default=None,
+        help="DEK enveloppée (hex) requise pour déchiffrer un fichier .enc v2.",
+    )
+    parser.add_argument(
+        "--nonce-wrap",
+        default=None,
+        help="Nonce de l'enveloppe DEK (hex) requis avec --wrapped-key pour un fichier v2.",
+    )
+    parser.add_argument("--expected-key-id", type=int, help="Identifiant attendu en base (0 pour v1)")
     args = parser.parse_args()
 
     try:
@@ -49,6 +60,9 @@ def main() -> int:
             args.sortie,
             key_file=args.key_file,
             expected_sha256=args.expected_sha256,
+            wrapped_key=args.wrapped_key,
+            nonce_wrap=args.nonce_wrap,
+            expected_key_id=args.expected_key_id,
         )
     except CryptoVaultError as exc:
         return cli_error(exc)

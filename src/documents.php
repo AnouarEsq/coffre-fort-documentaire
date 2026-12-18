@@ -127,6 +127,31 @@ function decrypt_document_or_fail(array $document): string
         );
     }
 
+    // Récupération de l'enveloppe DEK si le document utilise une clé dédiée (format v2)
+    $wrappedKey = null;
+    $nonceWrap = null;
+    if (isset($document['key_id'])) {
+        $stmt = db()->prepare(
+            "SELECT encode(wrapped_key, 'hex') AS wrapped_key, nonce_wrap
+               FROM key_versions
+              WHERE key_id = :key_id AND status = :status"
+        );
+        $stmt->execute([
+            ':key_id' => (int) $document['key_id'],
+            ':status' => 'active',
+        ]);
+        $row = $stmt->fetch();
+        if ($row === false) {
+            render_error(
+                500,
+                'Clé de document introuvable',
+                'La clé de chiffrement de ce document est indisponible ou a été révoquée.'
+            );
+        }
+        $wrappedKey = (string) ($row['wrapped_key'] ?? '');
+        $nonceWrap = (string) ($row['nonce_wrap'] ?? '');
+    }
+
     $tmpDir = (string) config('storage.tmp');
     if (!is_dir($tmpDir) && !mkdir($tmpDir, 0700, true) && !is_dir($tmpDir)) {
         render_error(500, 'Erreur interne', 'Le dossier temporaire est inaccessible.');
@@ -139,19 +164,21 @@ function decrypt_document_or_fail(array $document): string
 
     try {
         // Seconde barrière : tag GCM vérifié par Python (et SHA-256 si fourni).
-        crypto_decrypt($encryptedPath, $tmpPath, $expected);
+        // Si wrapped_key est fourni, le fichier est en format v2 (DEK par document).
+        crypto_decrypt($encryptedPath, $tmpPath, $expected, $wrappedKey, $nonceWrap,
+            (int) ($document['key_id'] ?? 0));
     } catch (CryptoBridgeError $exception) {
         @unlink($tmpPath);
-        if ($exception->errorCode === 'INTEGRITY_CHECK_FAILED') {
+        if (in_array($exception->errorCode, ['INTEGRITY_CHECK_FAILED', 'INVALID_FORMAT'], true)) {
             journaliser('ACCESS_DENIED', $documentId, [
                 'reason' => 'INTEGRITY_CHECK_FAILED',
-                'etape' => 'tag_gcm',
+                'etape' => 'controle_python',
                 'erreur' => $exception->errorCode,
             ]);
             render_error(
                 409,
                 'Intégrité compromise',
-                "Le tag d'authentification GCM est invalide : le document a été altéré "
+                "Le contrôle du format, de la clé ou du tag GCM a échoué. Le document a été altéré "
                 . "ou la clé est incorrecte. Le déchiffrement a été refusé et l'incident journalisé."
             );
         }

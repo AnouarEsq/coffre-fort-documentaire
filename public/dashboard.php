@@ -108,11 +108,16 @@ render_header('Tableau de bord', 'Vue d’ensemble de votre espace documentaire 
 <?php if ($documents === []): ?>
     <div class="empty-state">
         <span class="empty-icon"><?= icon_vault() ?></span>
-        <p class="empty-title">Aucun document — déposez votre premier fichier dans le coffre</p>
-        <p>PDF, image ou document bureautique, 10 Mo maximum. Le fichier est chiffré
-            en AES-256-GCM et sa copie en clair est supprimée immédiatement.</p>
         <?php if ($canUpload): ?>
+            <p class="empty-title">Aucun document — déposez votre premier fichier dans le coffre</p>
+            <p>PDF, image ou document bureautique, 10 Mo maximum. Le fichier est chiffré
+                en AES-256-GCM et sa copie en clair est supprimée immédiatement.</p>
             <a class="btn btn-primary" href="/upload.php">Déposer un document</a>
+        <?php elseif (can('audit.read')): ?>
+            <p class="empty-title">Consultez le journal pour suivre les événements du coffre.</p>
+            <a class="btn btn-primary" href="/audit.php">Ouvrir le journal</a>
+        <?php else: ?>
+            <p class="empty-title">Aucun document à afficher.</p>
         <?php endif; ?>
     </div>
 <?php else: ?>

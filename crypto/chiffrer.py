@@ -38,10 +38,21 @@ def main() -> int:
         default=None,
         help="Keystore (défaut : COFFRE_MASTER_KEY_FILE ou crypto/keystore/master.key)",
     )
+    parser.add_argument(
+        "--key-id",
+        type=int,
+        default=None,
+        help="Identifiant de clé de document (DEK). Si omis, chiffrement direct avec la clé maître (mode v1).",
+    )
     args = parser.parse_args()
 
     try:
-        result = encrypt_file(args.entree, args.sortie, key_file=args.key_file)
+        result = encrypt_file(
+            args.entree,
+            args.sortie,
+            key_file=args.key_file,
+            key_id=args.key_id,
+        )
     except CryptoVaultError as exc:
         return cli_error(exc)
     except Exception as exc:  # garde-fou : aucune trace Python sur stdout

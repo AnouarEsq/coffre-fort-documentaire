@@ -159,12 +159,17 @@ function run_python_script(string $script, array $args, ?int $timeoutSeconds = n
 }
 
 /** @return array<string,mixed> */
-function crypto_encrypt(string $inputPath, string $outputPath): array
+function crypto_encrypt(string $inputPath, string $outputPath, ?int $keyId = null): array
 {
     if (!is_file($inputPath) || !is_readable($inputPath)) {
         throw new CryptoBridgeError('INPUT_NOT_FOUND', 'Fichier en clair introuvable.');
     }
-    $result = run_python_script('chiffrer.py', [$inputPath, $outputPath]);
+    $args = [$inputPath, $outputPath];
+    if ($keyId !== null) {
+        $args[] = '--key-id';
+        $args[] = (string) $keyId;
+    }
+    $result = run_python_script('chiffrer.py', $args);
 
     foreach (['nonce', 'tag', 'sha256', 'chemin'] as $key) {
         if (!isset($result[$key]) || !is_string($result[$key])) {
@@ -177,6 +182,13 @@ function crypto_encrypt(string $inputPath, string $outputPath): array
     ) {
         throw new CryptoBridgeError('CRYPTO_OUTPUT_INVALID', 'Métadonnées cryptographiques mal formées.');
     }
+    if ($keyId !== null && $keyId !== 0 && (
+        ($result['version'] ?? null) !== 2 || ($result['key_id'] ?? null) !== $keyId
+        || !preg_match('/^[a-f0-9]{96}$/D', $result['wrapped_key'] ?? '')
+        || !preg_match('/^[a-f0-9]{24}$/D', $result['nonce_wrap'] ?? '')
+    )) {
+        throw new CryptoBridgeError('CRYPTO_OUTPUT_INVALID', 'Enveloppe de clé v2 invalide.');
+    }
     if (!is_file($outputPath)) {
         throw new CryptoBridgeError('CRYPTO_OUTPUT_MISSING', 'Le fichier chiffré n’a pas été créé.');
     }
@@ -184,8 +196,14 @@ function crypto_encrypt(string $inputPath, string $outputPath): array
 }
 
 /** @return array<string,mixed> */
-function crypto_decrypt(string $encryptedPath, string $outputPath, ?string $expectedSha256 = null): array
-{
+function crypto_decrypt(
+    string $encryptedPath,
+    string $outputPath,
+    ?string $expectedSha256 = null,
+    ?string $wrappedKey = null,
+    ?string $nonceWrap = null,
+    ?int $expectedKeyId = null
+): array {
     if (!is_file($encryptedPath) || !is_readable($encryptedPath)) {
         throw new CryptoBridgeError('ENCRYPTED_FILE_NOT_FOUND', 'Fichier chiffré introuvable.');
     }
@@ -193,6 +211,18 @@ function crypto_decrypt(string $encryptedPath, string $outputPath, ?string $expe
     if ($expectedSha256 !== null && $expectedSha256 !== '') {
         $args[] = '--expected-sha256';
         $args[] = $expectedSha256;
+    }
+    if ($wrappedKey !== null && $wrappedKey !== '') {
+        $args[] = '--wrapped-key';
+        $args[] = $wrappedKey;
+    }
+    if ($nonceWrap !== null && $nonceWrap !== '') {
+        $args[] = '--nonce-wrap';
+        $args[] = $nonceWrap;
+    }
+    if ($expectedKeyId !== null) {
+        $args[] = '--expected-key-id';
+        $args[] = (string) $expectedKeyId;
     }
     return run_python_script('dechiffrer.py', $args);
 }

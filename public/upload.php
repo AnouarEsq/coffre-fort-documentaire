@@ -112,8 +112,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$payloadTooLarge) {
                 throw new RuntimeException('Fichier téléversé vide ou illisible.');
             }
 
+            // Génération d'un identifiant de clé par document (DEK/KEK, format v2).
+            // Chaque document reçoit sa propre clé de chiffrement, enveloppée par la clé maître.
+            $keyId = random_int(1, 0x7FFFFFFF);
+
             // Chiffrement : l'original en clair ne quitte pas le serveur.
-            $crypto = crypto_encrypt($plainPath, $encryptedPath);
+            $crypto = crypto_encrypt($plainPath, $encryptedPath, $keyId);
 
             // Cohérence entre le JSON du module crypto et le fichier sur disque.
             $actualSha = hash_file('sha256', $encryptedPath);
@@ -122,13 +126,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$payloadTooLarge) {
             }
 
             $pdo->beginTransaction();
+
+            // Enveloppe DEK : stockage de la clé de document protégée par la KEK (clé maître)
+            $stmtKV = $pdo->prepare(
+                'INSERT INTO key_versions
+                    (key_id, wrapped_key, nonce_wrap, status)
+                 VALUES
+                    (:key_id, decode(:wrapped_key, \'hex\'), :nonce_wrap, \'active\')'
+            );
+            $stmtKV->bindValue(':key_id', $keyId, PDO::PARAM_INT);
+            $stmtKV->bindValue(':wrapped_key', (string) $crypto['wrapped_key'], PDO::PARAM_STR);
+            $stmtKV->bindValue(':nonce_wrap', (string) $crypto['nonce_wrap'], PDO::PARAM_STR);
+            $stmtKV->execute();
+
+            // Insertion du document avec référence à sa clé de chiffrement dédiée
             $stmt = $pdo->prepare(
                 'INSERT INTO documents
                     (nom_original, chemin_chiffre, taille, mime_type, sha256,
-                     nonce, tag_auth, uploade_par)
+                     nonce, tag_auth, uploade_par, key_id)
                  VALUES
                     (:nom_original, :chemin_chiffre, :taille, :mime_type, :sha256,
-                     decode(:nonce, \'hex\'), decode(:tag_auth, \'hex\'), :uploade_par)
+                     decode(:nonce, \'hex\'), decode(:tag_auth, \'hex\'), :uploade_par, :key_id)
                  RETURNING id'
             );
             $stmt->bindValue(':nom_original', $originalName, PDO::PARAM_STR);
@@ -139,6 +157,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$payloadTooLarge) {
             $stmt->bindValue(':nonce', (string) $crypto['nonce'], PDO::PARAM_STR);
             $stmt->bindValue(':tag_auth', (string) $crypto['tag'], PDO::PARAM_STR);
             $stmt->bindValue(':uploade_par', (int) current_user()['id'], PDO::PARAM_INT);
+            $stmt->bindValue(':key_id', $keyId, PDO::PARAM_INT);
             $stmt->execute();
             $documentId = (int) $stmt->fetchColumn();
 
@@ -149,6 +168,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$payloadTooLarge) {
                 'taille' => (int) $plainSize,
                 'sha256' => (string) $crypto['sha256'],
                 'chiffrement' => 'AES-256-GCM',
+                'mode_cles' => 'DEK_par_document',
+                'key_id' => $keyId,
             ]);
             $pdo->commit();
             $success = true;

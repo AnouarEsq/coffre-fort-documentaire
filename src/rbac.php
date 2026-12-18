@@ -59,8 +59,19 @@ function require_permission(string $permission, ?int $documentId = null): void
     }
 
     $user = current_user();
+    // Une référence absente violerait la clé étrangère du journal et
+    // transformerait le refus en erreur 500. Conserver la demande en JSON.
+    $requestedId = $documentId;
+    if ($documentId !== null) {
+        $stmt = db()->prepare('SELECT id FROM documents WHERE id = CAST(:id AS bigint)');
+        $stmt->execute([':id' => $documentId]);
+        if ($stmt->fetchColumn() === false) {
+            $documentId = null;
+        }
+    }
     journaliser('ACCESS_DENIED', $documentId, [
         'reason' => 'RBAC',
+        'requested_document_id' => $requestedId,
         'required_permission' => $permission,
         'role' => $user['role_nom'] ?? 'inconnu',
         'path' => (string) ($_SERVER['REQUEST_URI'] ?? ''),

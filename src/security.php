@@ -69,7 +69,8 @@ function start_secure_session(): void
     ini_set('session.use_only_cookies', '1');
     ini_set('session.cookie_httponly', '1');
     ini_set('session.cookie_samesite', 'Lax');
-    ini_set('session.gc_maxlifetime', (string) config('session.lifetime', 1800));
+    $lifetime = (int) config('session.lifetime', 1800);
+    ini_set('session.gc_maxlifetime', (string) $lifetime);
     ini_set('session.sid_length', '48');
     ini_set('session.sid_bits_per_character', '5');
 
@@ -85,6 +86,13 @@ function start_secure_session(): void
     session_start();
 
     $now = time();
+    // Le ramasse-miettes PHP est probabiliste. Contrôler aussi chaque requête.
+    $activity = (int) ($_SESSION['_last_activity'] ?? $_SESSION['login_at'] ?? $now);
+    if ($lifetime > 0 && $now - $activity >= $lifetime) {
+        $_SESSION = [];
+        session_regenerate_id(true);
+    }
+    $_SESSION['_last_activity'] = $now;
     $last = (int) ($_SESSION['_last_regeneration'] ?? 0);
     if ($last !== 0 && ($now - $last) > 900) {
         session_regenerate_id(true);

@@ -12,9 +12,8 @@ require_once __DIR__ . '/../src/bootstrap.php';
 require_login();
 require_post();
 require_csrf();
-require_permission('document.delete');
-
 $id = filter_input(INPUT_POST, 'id', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+require_permission('document.delete', is_int($id) ? $id : null);
 if ($id === false || $id === null) {
     render_error(400, 'Requête invalide', 'Identifiant de document invalide.');
 }
@@ -50,7 +49,7 @@ try {
     }
     journaliser('DELETE', $id, [
         'nom_original' => (string) $document['nom_original'],
-        'fichier_supprime' => $encryptedPath !== null,
+        'fichier_present_avant_retrait' => $encryptedPath !== null,
         'mode' => 'suppression_logique_et_effacement_du_chiffre',
     ]);
     $pdo->commit();
@@ -70,6 +69,9 @@ if ($encryptedPath !== null && is_file($encryptedPath)) {
     }
 }
 
-flash('success', 'Document retiré du coffre-fort'
-    . ($fileDeleted ? ' et fichier chiffré effacé.' : '.'));
+if ($fileDeleted) {
+    flash('success', 'Document retiré du coffre-fort et fichier chiffré effacé.');
+} else {
+    flash('warning', 'Document retiré. Effacement du fichier chiffré non confirmé. Vérifiez le stockage.');
+}
 redirect('/dashboard.php');
